@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>Три Кота: Настоящий Онлайн Аэрохоккей</title>
+    <script src="https://cdn.jsdelivr.net/npm/socket.io-client@4.7.5/dist/socket.io.min.js"></script>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            -webkit-touch-callout: none;
+            -webkit-user-select: none;
+            user-select: none;
+        }
+        
+        body, html {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #ffb834;
+            font-family: 'Arial Rounded MT Bold', 'Comic Sans MS', sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+
+        #game-container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+            background-color: #fffde7;
+        }
+
+        /* Красивое сочное лобби */
+        #lobby {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            background: radial-gradient(circle, #ffc048, #ffb834);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            z-index: 100;
+            gap: 15px;
+        }
+
+        .input-field {
+            padding: 14px;
+            font-size: 20px;
+            border-radius: 15px;
+            border: 4px solid #f39c12;
+            text-align: center;
+            width: 80%;
+            max-width: 280px;
+            outline: none;
+            font-weight: bold;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.1);
+        }
+
+        .btn {
+            padding: 16px 36px;
+            font-size: 20px;
+            font-weight: bold;
+            background: #e67e22;
+            color: white;
+            border: none;
+            border-radius: 35px;
+            cursor: pointer;
+            box-shadow: 0 6px 0 #d35400, 0 10px 20px rgba(0,0,0,0.15);
+            transition: all 0.1s ease;
+        }
+
+        .btn:active {
+            transform: translateY(4px);
+            box-shadow: 0 2px 0 #d35400;
+        }
+
+        #status-text {
+            font-size: 16px;
+            color: #fff;
+            font-weight: bold;
+            text-align: center;
+            max-width: 80%;
+            text-shadow: 1px 1px 3px rgba(0,0,0,0.3);
+        }
+
+        /* Стильное табло */
+        #scoreboard {
+            position: absolute;
+            top: env(safe-area-inset-top, 20px);
+            width: 100%;
+            display: flex;
+            justify-content: space-around;
+            font-size: 28px;
+            font-weight: 900;
+            z-index: 10;
+            pointer-events: none;
+            text-shadow: 2px 2px 0px #fff, -2px -2px 0px #fff, 2px -2px 0px #fff, -2px 2px 0px #fff;
+        }
+
+        .blue-team { color: #2980b9; }
+        .red-team { color: #c0392b; }
+
+        canvas {
+            width: 100%;
+            height: 100%;
+            display: block;
+            touch-action: none;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="lobby">
+        <h1 style="color: white; font-size: 28px; margin-bottom: 5px; text-shadow: 2px 2px 4px rgba(0,0,0,0.3);">Три Кота: Хоккей</h1>
+        <input type="text" id="room-input" class="input-field" placeholder="Комната" value="555">
+        <button class="btn" onclick="connectToGame()">ПОГНАЛИ!</button>
+        <div id="status-text">Готов к подключению</div>
+    </div>
+
+    <div id="game-container">
+        <div id="scoreboard">
+            <div class="blue-team">Коржик: <span id="s1">0</span></div>
+            <div class="red-team">Карамелька: <span id="s2">0</span></div>
+        </div>
+        <canvas id="hockeyField"></canvas>
+    </div>
+
+<script>
+// Автоматическое подключение к текущему серверу Termux
+const socket = io(window.location.origin); 
+
+const canvas = document.getElementById('hockeyField');
+const ctx = canvas.getContext('2d');
+
+let roomId = "";
+let myRole = null; 
+let scores = [0, 0];
+let isMultiplayerStarted = false;
+
+// Настройки шайбы (Бешеное скольжение и отскок из видео)
+const puck = { 
+    x: 0, y: 0, 
+    radius: 0, 
+    speedX: 0, speedY: 0, 
+    friction: 0.994,  
+    bounce: 0.99,     
+    maxSpeed: 35      
+};
+
+// Координаты целей для плавной интерполяции (чтобы не лагало по сети)
+const targetPuck = { x: 0, y: 0 };
+
+const p1 = { x: 0, y: 0, lastX: 0, lastY: 0, radius: 0, color: '#3498db', stroke: '#1f618d' }; 
+const p2 = { x: 0, y: 0, lastX: 0, lastY: 0, radius: 0, color: '#e74c3c', stroke: '#922b21' }; 
+
+let goalWidth = 0;
+let roundedCorners = 0;
+
+function resize() {
+    canvas.width = window.innerWidth * window.devicePixelRatio;
+    canvas.height = window.innerHeight * window.devicePixelRatio;
+    const scale = canvas.width / 10;
+    puck.radius = scale * 0.35;
+    p1.radius = p2.radius = scale * 0.56;
+    goalWidth = canvas.width * 0.40;
+    roundedCorners = scale * 0.8;
+}
+window.addEventListener('resize', resize);
+
+function connectToGame() {
+    roomId = document.getElementById('room-input').value.trim();
+    if(!roomId) return alert("Введите номер комнаты!");
+    document.getElementById('status-text').innerText = "Входим в комнату...";
+    socket.emit('joinRoom', roomId);
+}
+
+socket.on('initRole', (role) => {
+    myRole = role;
+    document.getElementById('status-text').innerText = `Вы — ${role === 'p1' ? 'Коржик (Синий)' : 'Карамелька (Красный)'}. Ждем соперника...`;
+});
+
+socket.on('gameStart', (players) => {
+    document.getElementById('lobby').style.display = 'none';
+    isMultiplayerStarted = true;
+    resetPositions();
+});
+
+socket.on('updateOpponent', (data) => {
+    if (data.role === 'p1') { p1.x = data.x; p1.y = data.y; }
+    if (data.role === 'p2') { p2.x = data.x; p2.y = data.y; }
+});
+
+socket.on('updatePuck', (serverPuck) => {
+    if (myRole === 'p2') {
+        // Запоминаем куда должна лететь шайба, чтобы сгладить пинг
+        targetPuck.x = serverPuck.x;
+        targetPuck.y = serverPuck.y;
+    }
+});
+
+socket.on('updateScore', (serverScores) => {
+    scores = serverScores;
+    document.getElementById('s1').innerText = scores[0];
+    document.getElementById('s2').innerText = scores[1];
+    resetPositions();
+});
+
+socket.on('playerLeft', () => {
+    alert("Соперник покинул игру!");
+    location.reload();
+});
+
+function resetPositions() {
+    p1.x = canvas.width / 2; p1.y = canvas.height * 0.82;
+    p2.x = canvas.width / 2; p2.y = canvas.height * 0.18;
+    puck.x = canvas.width / 2; puck.y = canvas.height / 2;
+    targetPuck.x = puck.x; targetPuck.y = puck.y;
+    puck.speedX = 0; puck.speedY = 0;
+}
+
+// Отслеживание пальца без задержек (120 Гц)
+function handleTouch(e) {
+    if(!isMultiplayerStarted) return;
+    e.preventDefault();
+    
+    const rect = canvas.getBoundingClientRect();
+    const touch = e.touches[0];
+    const tX = (touch.clientX - rect.left) * (canvas.width / rect.width);
+    const tY = (touch.clientY - rect.top) * (canvas.height / rect.height);
+
+    if (myRole === 'p1' && tY > canvas.height / 2) {
+        p1.x = Math.max(p1.radius, Math.min(canvas.width - p1.radius, tX));
+        p1.y = Math.max(canvas.height / 2 + p1.radius, Math.min(canvas.height - p1.radius, tY));
+        socket.emit('moveMallet', { roomId, role: 'p1', x: p1.x, y: p1.y });
+    } else if (myRole === 'p2' && tY < canvas.height / 2) {
+        p2.x = Math.max(p2.radius, Math.min(canvas.width - p2.radius, tX));
+        p2.y = Math.max(p2.radius, Math.min(canvas.height / 2 - p2.radius, tY));
+        socket.emit('moveMallet', { roomId, role: 'p2', x: p2.x, y: p2.y });
+    }
+}
+canvas.addEventListener('touchstart', handleTouch, {passive: false});
+canvas.addEventListener('touchmove', handleTouch, {passive: false});
+
+function collide(puck, mallet) {
+    let dx = puck.x - mallet.x;
+    let dy = puck.y - mallet.y;
+    let dist = Math.sqrt(dx * dx + dy * dy);
+    
+    if (dist < puck.radius + mallet.radius) {
+        let angle = Math.atan2(dy, dx);
+        puck.x = mallet.x + Math.cos(angle) * (puck.radius + mallet.radius);
+        puck.y = mallet.y + Math.sin(angle) * (puck.radius + mallet.radius);
+
+        let mSpeedX = mallet.x - mallet.lastX;
+        let mSpeedY = mallet.y - mallet.lastY;
+        
+        puck.speedX = -puck.speedX * 0.3 + mSpeedX * 1.2;
+        puck.speedY = -puck.speedY * 0.3 + mSpeedY * 1.2;
+
+        let currentSpeed = Math.sqrt(puck.speedX * puck.speedX + puck.speedY * puck.speedY);
+        if (currentSpeed > puck.maxSpeed) {
+            puck.speedX = (puck.speedX / currentSpeed) * puck.maxSpeed;
+            puck.speedY = (puck.speedY / currentSpeed) * puck.maxSpeed;
+        }
+    }
+}
+
+function update() {
+    if (!isMultiplayerStarted) return;
+
+    if (myRole === 'p1') {
+        // Расчет физики на стороне Хоста (Игрока 1)
+        puck.x += puck.speedX; 
+        puck.y += puck.speedY;
+        puck.speedX *= puck.friction; 
+        puck.speedY *= puck.friction;
+
+        collide(puck, p1); 
+        collide(puck, p2);
+
+        const gLeft = (canvas.width - goalWidth) / 2;
+        const gRight = (canvas.width + goalWidth) / 2;
+
+        // Отскок от бортов
+        if (puck.x - puck.radius < 0) { puck.x = puck.radius; puck.speedX = -puck.speedX * puck.bounce; }
+        if (puck.x + puck.radius > canvas.width) { puck.x = canvas.width - puck.radius; puck.speedX = -puck.speedX * puck.bounce; }
+
+        // Проверка голов и скругленных углов у ворот
+        if (puck.y - puck.radius < 0) {
+            if (puck.x > gLeft && puck.x < gRight) { scores[0]++; socket.emit('goal', {roomId, scores}); }
+            else { puck.y = puck.radius; puck.speedY = -puck.speedY * puck.bounce; }
+        }
+        if (puck.y + puck.radius > canvas.height) {
+            if (puck.x > gLeft && puck.x < gRight) { scores[1]++; socket.emit('goal', {roomId, scores}); }
+            else { puck.y = canvas.height - puck.radius; puck.speedY = -puck.speedY * puck.bounce; }
+        }
+
+        socket.emit('syncPuck', { roomId, puck: { x: puck.x, y: puck.y } });
+    } else {
+        // Плавное (без рывков) движение шайбы на стороне Игрока 2 (Интерполяция)
+        puck.x += (targetPuck.x - puck.x) * 0.35;
+        puck.y += (targetPuck.y - puck.y) * 0.35;
+    }
+
+    p1.lastX = p1.x; p1.lastY = p1.y;
+    p2.lastX = p2.x; p2.lastY = p2.y;
+}
+
+function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (!isMultiplayerStarted) return;
+
+    // Фон игрового поля — разметка воздушного стола
+    ctx.strokeStyle = 'rgba(243, 156, 18, 0.35)'; 
+    ctx.lineWidth = 7;
+    
+    // Центральный круг и линия
+    ctx.beginPath(); ctx.arc(canvas.width / 2, canvas.height / 2, canvas.width * 0.18, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, canvas.height / 2); ctx.lineTo(canvas.width, canvas.height / 2); ctx.stroke();
+
+    // Красивые закругленные бортики у ворот
+    ctx.fillStyle = '#e2e8f0';
+    const gLeft = (canvas.width - goalWidth) / 2;
+    const gRight = (canvas.width + goalWidth) / 2;
+
+    // Ворота (прорези на столе)
+    ctx.fillStyle = '#1e272e';
+    ctx.fillRect(gLeft, 0, goalWidth, 15);
+    ctx.fillRect(gLeft, canvas.height - 15, goalWidth, 15);
+
+    // Отрисовка ракеток игроков (сочные круги с градиентом)
+    const drawMallet = (obj) => {
+        ctx.shadowBlur = 15;
+        ctx.shadowColor = obj.stroke;
+        ctx.beginPath(); ctx.arc(obj.x, obj.y, obj.radius, 0, Math.PI * 2);
+        ctx.fillStyle = obj.color; ctx.fill();
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = 4; ctx.stroke();
+        
+        // Внутреннее кольцо биты для объема
+        ctx.beginPath(); ctx.arc(obj.x, obj.y, obj.radius * 0.4, 0, Math.PI * 2);
+        ctx.strokeStyle = obj.stroke; ctx.stroke();
+        ctx.shadowBlur = 0; // Сброс тени
+    };
+
+    drawMallet(p1);
+    drawMallet(p2);
+
+    // Рисуем шайбу
+    ctx.shadowBlur = 10; ctx.shadowColor = '#000';
+    ctx.beginPath(); ctx.arc(puck.x, puck.y, puck.radius, 0, Math.PI * 2);
+    ctx.fillStyle = '#2c3e50'; ctx.fill();
+    ctx.strokeStyle = '#000'; ctx.lineWidth = 4; ctx.stroke();
+    ctx.shadowBlur = 0;
+}
+
+function loop() { 
+    update(); 
+    draw(); 
+    requestAnimationFrame(loop); 
+}
+
+resize();
+loop();
+</script>
+</body>
+</html>
